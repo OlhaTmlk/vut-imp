@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Metronome - Bluetooth</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f0f0f0;
+            text-align: center;
+            padding: 20px;
+        }
+        h1 {
+            color: #333;
+        }
+        .container {
+            max-width: 400px;
+            margin: 0 auto;
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+        }
+        button {
+            background: #007bff;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            font-size: 16px;
+            border-radius: 6px;
+            cursor: pointer;
+            margin: 10px 0;
+        }
+        button:disabled {
+            background: #aaa;
+            cursor: not-allowed;
+        }
+        button:hover:not(:disabled) {
+            background: #0056b3;
+        }
+        .setting {
+            margin: 20px 0;
+            text-align: left;
+        }
+        label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: bold;
+        }
+        input[type="range"] {
+            width: 100%;
+        }
+        .value {
+            font-size: 18px;
+            font-weight: bold;
+            margin-top: 5px;
+        }
+        .status {
+            margin-top: 20px;
+            padding: 10px;
+            border-radius: 6px;
+            font-weight: bold;
+        }
+        .connected { background: #d4edda; color: #155724; }
+        .disconnected { background: #f8d7da; color: #721c24; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Metronome</h1>
+        <p>Bluetooth Controle</p>
+
+        <button id="connectBtn">Connect to Metronome</button>
+
+        <div id="status" class="status disconnected">Disconnected</div>
+
+        <div id="controls" style="display: none;">
+            <div class="setting">
+                <label for="volume">Volume: <span id="volumeValue">0</span></label>
+                <input type="range" id="volume" min="0" max="255" step="5" value="130">
+            </div>
+
+            <div class="setting">
+                <label for="bpm">BPM: <span id="bpmValue">0</span></label>
+                <input type="range" id="bpm" min="30" max="300" step="5" value="120">
+            </div>
+
+            <div class="setting">
+                <label>Time Signature (Rhythm):</label>
+                <div style="margin-top: 10px;">
+                    <button id="ts2">2/4</button>
+                    <button id="ts3">3/4</button>
+                    <button id="ts4">4/4</button>
+                </div>
+                <div class="value" id="tsValue">4/4</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const SERVICE_UUID    = "4fafc201-1fb5-459e-8fcc-c5c9c331914b";
+        const CHAR_BPM_UUID   = "4fafc202-1fb5-459e-8fcc-c5c9c331914b";
+        const CHAR_VOLUME_UUID= "4fafc203-1fb5-459e-8fcc-c5c9c331914b";
+        const CHAR_TS_UUID    = "4fafc204-1fb5-459e-8fcc-c5c9c331914b";
+
+        let device;
+        let server;
+        let service;
+        let charVolume, charBpm, charTs;
+
+        const connectBtn = document.getElementById('connectBtn');
+        const statusDiv = document.getElementById('status');
+        const controlsDiv = document.getElementById('controls');
+
+        async function connect() {
+            try {
+                device = await navigator.bluetooth.requestDevice({
+                    filters: [{ namePrefix: 'ESP32' }],
+                    optionalServices: [SERVICE_UUID]
+                });
+
+                statusDiv.textContent = 'Connection...';
+                statusDiv.className = 'status';
+
+                server = await device.gatt.connect();
+                service = await server.getPrimaryService(SERVICE_UUID);
+
+                charVolume = await service.getCharacteristic(CHAR_VOLUME_UUID);
+                charBpm    = await service.getCharacteristic(CHAR_BPM_UUID);
+                charTs     = await service.getCharacteristic(CHAR_TS_UUID);
+
+                await setupNotifications();
+
+                await readValues();
+
+                statusDiv.textContent = 'Connected to ' + device.name;
+                statusDiv.className = 'status connected';
+                controlsDiv.style.display = 'block';
+                connectBtn.textContent = 'Disconnect';
+                connectBtn.onclick = disconnect;
+
+                setupListeners();
+            } catch (error) {
+                statusDiv.textContent = 'Error: ' + error.message;
+                statusDiv.className = 'status disconnected';
+            }
+        }
+
+        async function setupNotifications() {
+            // Volume
+            await charVolume.startNotifications();
+            charVolume.addEventListener('characteristicvaluechanged', handleVolumeChanged);
+
+            // BPM
+            await charBpm.startNotifications();
+            charBpm.addEventListener('characteristicvaluechanged', handleBpmChanged);
+
+            // Time
+            await charTs.startNotifications();
+            charTs.addEventListener('characteristicvaluechanged', handleTsChanged);
+        }
+
+        function handleVolumeChanged(event) {
+            const value = event.target.value.getUint8(0);
+            document.getElementById('volume').value = value;
+            document.getElementById('volumeValue').textContent = value;
+        }
+
+        function handleBpmChanged(event) {
+            const dv = event.target.value;
+            let bpm = dv.getUint16(0, true); 
+            if (dv.byteLength === 1) bpm = dv.getUint8(0); 
+            document.getElementById('bpm').value = bpm;
+            document.getElementById('bpmValue').textContent = bpm;
+        }
+
+        function handleTsChanged(event) {
+            const ts = event.target.value.getUint8(0);
+            document.getElementById('tsValue').textContent = ts + '/4';
+            document.querySelectorAll('#ts2, #ts3, #ts4').forEach(btn => {
+                btn.style.background = (parseInt(btn.textContent) === ts) ? '#28a745' : '#007bff';
+            });
+        }
+
+        function disconnect() {
+            if (device && device.gatt.connected) {
+                device.gatt.disconnect();
+            }
+            statusDiv.textContent = 'Disconnected';
+            statusDiv.className = 'status disconnected';
+            controlsDiv.style.display = 'none';
+            connectBtn.textContent = 'Connect to Metronome';
+            connectBtn.onclick = connect;
+        }
+
+        async function readValues() {
+            try {
+                const vol = await charVolume.readValue();
+                const bpmVal = await charBpm.readValue();
+                const tsVal = await charTs.readValue();
+
+                const volume = (vol.byteLength > 0) ? vol.getUint8(0) : 130;
+
+                let bpm = 120;
+                if (bpmVal.byteLength >= 2) {
+                    bpm = bpmVal.getUint16(0, true); 
+                } else if (bpmVal.byteLength === 1) {
+                    bpm = bpmVal.getUint8(0); 
+                }
+
+                const ts = (tsVal.byteLength > 0) ? tsVal.getUint8(0) : 4;
+
+                document.getElementById('volume').value = volume;
+                document.getElementById('volumeValue').textContent = volume;
+                
+                document.getElementById('bpm').value = bpm;
+                document.getElementById('bpmValue').textContent = bpm;
+                
+                document.getElementById('tsValue').textContent = ts + '/4';
+                document.querySelectorAll('#ts2, #ts3, #ts4').forEach(btn => {
+                    btn.style.background = (parseInt(btn.textContent) === ts) ? '#28a745' : '#007bff';
+                });
+            } catch (e) {
+                console.error("Read error:", e);
+            }
+        }
+
+        async function writeValue(characteristic, value) {
+            const buffer = new ArrayBuffer(4);
+            const view = new DataView(buffer);
+            view.setUint32(0, value, true); 
+            await characteristic.writeValue(buffer);
+        }
+
+        function setupListeners() {
+            // Volume
+            const volumeSlider = document.getElementById('volume');
+            volumeSlider.oninput = async () => {
+                const val = parseInt(volumeSlider.value);
+                document.getElementById('volumeValue').textContent = val;
+                await writeValue(charVolume, val);
+            };
+
+            // BPM
+            const bpmSlider = document.getElementById('bpm');
+            bpmSlider.oninput = async () => {
+                const val = parseInt(bpmSlider.value);
+                document.getElementById('bpmValue').textContent = val;
+                await writeValue(charBpm, val);
+            };
+
+            // Time buttons
+            document.getElementById('ts2').onclick = async () => await setTs(2);
+            document.getElementById('ts3').onclick = async () => await setTs(3);
+            document.getElementById('ts4').onclick = async () => await setTs(4);
+        }
+
+        async function setTs(ts) {
+            await writeValue(charTs, ts);
+            document.getElementById('tsValue').textContent = ts + '/4';
+            document.querySelectorAll('#ts2, #ts3, #ts4').forEach(btn => {
+                btn.style.background = (parseInt(btn.textContent) === ts) ? '#28a745' : '#007bff';
+            });
+        }
+
+        connectBtn.onclick = connect;
+
+        device?.addEventListener('gattserverdisconnected', disconnect);
+    </script>
+</body>
+</html>
